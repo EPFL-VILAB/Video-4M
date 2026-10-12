@@ -1,0 +1,401 @@
+# Copyright 2024 EPFL and Apple Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import argparse
+import datetime
+import os
+import random
+import time
+from typing import Optional
+from decord import VideoReader
+import torchvision.transforms as T
+import torchvision.transforms.functional as TF
+import numpy as np
+import torch
+from einops import rearrange
+from torch.utils.data import Dataset
+from torchvision.datasets.folder import find_classes, make_dataset
+from tqdm import tqdm
+
+import fourm.utils as utils
+from tokenization_scripts import _common
+from huggingface_hub import hf_hub_download
+
+import sys
+sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'third_party'))
+from vidtok_v2.scripts.inference_evaluate_m import load_model_from_config_m
+
+FEATURE_EXTRACTOR_METHODS = {
+    'dinov2': 'extract_dino_features',
+    'siglip2': 'extract_siglip_features',
+    'vjepa2': 'extract_vjepa_features',
+}
+# --task -> matching tokenizer_id (tokenization_scripts/configs/<id>.yaml) and the subfolder in
+# the EPFL-VILAB/Video-4M-tokenizers Hub repo (each holding one ckpt.ckpt). Lets --tokenizer_id
+# and --ckpt_path both be derived from --task alone, so they can't be mismatched by accident.
+TASK_TO_TOKENIZER_ID = {
+    'dinov2': 'dinov2_l1_176_411_16807',
+    'siglip2': 'siglip_ens_176_411_16807',
+    'vjepa2': 'vjepa_l1_176_211_16807',
+}
+TASK_TO_TOKENIZERS_HUB_SUBFOLDER = {
+    'dinov2': 'dinov2',
+    'siglip2': 'siglip-2',
+    'vjepa2': 'v-jepa-2',
+}
+# --input_size defaults: matches each feature extractor's native input resolution.
+TASK_TO_INPUT_SIZE = {
+    'dinov2': 224,
+    'siglip2': 224,
+    'vjepa2': 256,
+}
+IMG_VIDEO_EXTENSIONS = [
+    ".mp4",  # MPEG-4 Video
+    ".mov",  # Apple QuickTime Movie
+    ".avi",  # Audio Video Interleave
+    ".mkv",  # Matroska Video
+    ".flv",  # Flash Video
+    ".wmv",  # Windows Media Video
+    ".webm",  # Web Media Video
+    ".m4v",  # MPEG-4 Video (Apple variant)
+    ".mpg",  # MPEG Video
+    ".mpeg",  # MPEG Video
+    ".3gp",  # 3GPP Multimedia File
+    ".3g2",  # 3GPP2 Multimedia File
+    ".vob",  # DVD Video Object
+    ".ogv",  # Ogg Video
+    ".rm",  # RealMedia
+    ".rmvb",  # RealMedia Variable Bitrate
+    ".asf",  # Advanced Systems Format
+    ".mts",  # AVCHD Video
+    ".m2ts",  # Blu-ray Disc Video
+    ".ts",  # MPEG Transport Stream
+    ".dv",  # Digital Video
+    ".f4v",  # Flash MP4 Video
+    ".mxf"  # Material Exchange Format
+]
+
+
+class SaveVQDataset(Dataset):
+    def __init__(self,
+                 root: str,
+                 tokens_dir: str,
+                 crop_settings_dir: str,
+                 task: str,
+                 n_crops: int = 10,
+                 input_size: int = 224,
+                 corrupt_samples_log: Optional[str] = None,
+                 dryrun: bool = False,
+                 fps_given=4,
+                 video_duration=4,
+                 causal: bool = True):
+        super().__init__()
+
+        self.user_video_duration = video_duration
+        self.data_root = root
+        self.tokens_root = os.path.join(root, tokens_dir)
+        self.crop_settings_root = os.path.join(root, crop_settings_dir)
+        self.n_crops = n_crops
+        self.input_size = input_size
+        self.task = task
+        self.causal = causal
+        self.user_fps = fps_given
+        self.dryrun = dryrun
+        self.resize_transform = T.Resize((self.input_size, self.input_size))
+
+        _, self.class_to_idx = find_classes(os.path.join(root, task))
+        if corrupt_samples_log is not None:
+            task_ext = _common.find_image_extension(os.path.join(root, task))
+            self.samples = self.get_corrupt_samples(corrupt_samples_log, task_ext)
+        else:
+            self.samples = make_dataset(os.path.join(root, task), self.class_to_idx, IMG_VIDEO_EXTENSIONS, None)
+
+        self._filter_processed_samples()
+    
+
+    def _filter_processed_samples(self):
+        """Remove samples that already have saved tokens"""
+        original_count = len(self.samples)
+        
+        filtered_samples = []
+        for path, _ in self.samples:
+            class_id, file_id = path.split('/')[-2:]
+            file_id = file_id.split('.')[0]
+
+
+            tokens_path = os.path.join(self.tokens_root, class_id, f'{file_id}.npy')
+            if not os.path.exists(tokens_path):
+                filtered_samples.append((path, None))
+        
+        self.samples = filtered_samples
+        skipped = original_count - len(filtered_samples)
+        print(f"Filtered dataset: {len(filtered_samples)} remaining, {skipped} already processed")
+
+    def get_corrupt_samples(self, corrupt_samples_log, task_ext):
+        return _common.get_corrupt_samples(
+            corrupt_samples_log, task_ext, self.data_root, self.task, self.class_to_idx
+        )
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, index):
+        path, _ = self.samples[index]
+        video_frames = VideoReader(path,)  # or gpu() if using GPU
+        if len(video_frames) == 0:
+            raise ValueError(f"Empty video file: {path}")
+        original_video_fps = video_frames.get_avg_fps()
+        total_frames_to_be_extracted = (self.user_video_duration * self.user_fps) + self.causal
+
+        class_id, file_id = path.split('/')[-2:]
+        file_id = file_id.split('.')[0]
+
+        tokens_path = os.path.join(self.tokens_root, class_id, f'{file_id}.npy')
+        if not self.dryrun:
+            os.makedirs(os.path.dirname(tokens_path), exist_ok=True)
+
+        crop_settings_path = os.path.join(self.crop_settings_root, class_id, f'{file_id}.npy')
+        try:
+            settings = np.load(crop_settings_path)
+        except:
+            raise FileNotFoundError(
+                f"Could not load crop settings from {crop_settings_path}. Run save_vq_tokens_video.py "
+                f"with --save_crop_settings_only first to generate crop_settings/ before tokenizing."
+            )
+
+        video_clips = []
+        for starting_time, ending_time, i, j, h, w, h_flip in settings:
+            selected_frame_indices = np.linspace(
+                starting_time * original_video_fps,
+                ending_time * original_video_fps,
+                total_frames_to_be_extracted,
+                dtype=np.int32
+            )
+            # remove the last one due to indexing rules
+            selected_frame_indices[-1] = selected_frame_indices[-1] - 1
+            # sample frames from the given window
+            sampled_frames = torch.tensor(video_frames.get_batch(selected_frame_indices)).permute(0, 3, 1, 2)
+            img_mod = TF.crop(sampled_frames, int(i), int(j), int(h), int(w))
+            img_mod = img_mod.float() / 255.0
+            img_mod = self.resize_transform(img_mod)
+
+
+            video_clips.append(img_mod)
+        video_clips = torch.stack(video_clips)  #
+        return video_clips, tokens_path
+
+
+def main(args):
+    utils.init_distributed_mode(args)
+    device = torch.device(args.device)
+
+    seed = args.seed + utils.get_rank()
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    random.seed(seed)
+
+    input_size = args.input_size or TASK_TO_INPUT_SIZE[args.task]
+
+    # we get the video tokenizer
+    tokenizer_id = args.tokenizer_id or TASK_TO_TOKENIZER_ID[args.task]
+    cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configs", f"{tokenizer_id}.yaml")
+    ckpt_path = args.ckpt_path
+    if ckpt_path is None:
+        ckpt_path = hf_hub_download(
+            repo_id="EPFL-VILAB/Video-4M-tokenizers",
+            filename=f"{TASK_TO_TOKENIZERS_HUB_SUBFOLDER[args.task]}/ckpt.ckpt",
+        )
+    model = load_model_from_config_m(cfg_path, ckpt_path)
+    model.to(device).eval()
+    feature_extractor = getattr(model, FEATURE_EXTRACTOR_METHODS[args.task])
+
+    num_tasks = utils.get_world_size()
+    args.num_tasks = num_tasks
+    global_rank = utils.get_rank()
+    sampler_rank = global_rank
+
+    dataset = SaveVQDataset(root=os.path.join(args.data_root, args.split), crop_settings_dir='crop_settings',
+                            tokens_dir=f'{args.task}_{args.folder_suffix}', task='rgb',
+                            n_crops=args.n_crops,
+                            input_size=input_size,
+                            corrupt_samples_log=args.corrupt_samples_log,
+                            fps_given=args.fps,
+                            video_duration=args.user_video_duration, causal=args.causal)
+
+    sampler = torch.utils.data.DistributedSampler(dataset, num_replicas=num_tasks, rank=sampler_rank, shuffle=False)
+    data_loader = torch.utils.data.DataLoader(dataset, sampler=sampler, batch_size=args.batch_size_dataloader,
+                                              num_workers=args.num_workers, drop_last=False)
+
+
+    print(f"Starting tokenization")
+    start_time = time.time()
+
+    if global_rank == 0 and args.verbose and not args.dryrun:
+        pbar = tqdm(total=len(data_loader))
+    else:
+        pbar = None
+
+    for imgs_batch, tokens_paths in data_loader:
+
+        # Filter out already saved images
+        imgs_batch_filtered, tokens_paths_filtered = [], []
+        for imgs, tokens_path in zip(imgs_batch, tokens_paths):
+            if not os.path.exists(tokens_path) or args.corrupt_samples_log is not None:
+                imgs_batch_filtered.append(imgs)
+                tokens_paths_filtered.append(tokens_path)
+        if len(imgs_batch_filtered) == 0:
+            if pbar is not None:
+                pbar.update(1)
+            continue
+        imgs_batch = torch.stack(imgs_batch_filtered)
+        tokens_paths = tokens_paths_filtered
+
+        # Merge batch and number of augmentation dimensions
+        imgs_batch = rearrange(imgs_batch, 'b n t c h w -> (b n) t c h w')
+
+        # For efficiency, process images with batch size that might be different from loader batch size or num augmentations
+        sub_batches = imgs_batch.split(args.batch_size, dim=0)
+
+        all_tokens = []
+
+        for sub_batch in sub_batches:
+            sub_batch = feature_extractor(sub_batch.to(device).permute(0, 2, 1, 3, 4))
+
+            with torch.no_grad():
+                # vidtok expects the tokens as follows: B, C, T, H, W
+                latents, reconstruction, reg_log = model(sub_batch)
+                token_indices = reg_log['indices']  # B, T, H, W
+                #token_indices = latents.reshape(B, C*t*H*W) 
+                # print(token_indices.shape)
+                if token_indices.size(-1) == 1:  # For the global embedding tokens, squeeze the last dimension
+                    token_indices = token_indices.squeeze(2)
+                # flatten the tokens
+                #tokens = token_indices
+                tokens = rearrange(token_indices, "b t h w -> b (t h w)")
+
+            tokens = tokens.detach().cpu().numpy().astype(np.int16)
+            all_tokens.append(tokens)
+
+        all_tokens = np.concatenate(all_tokens)
+        all_tokens = rearrange(all_tokens, '(b n) d -> b n d', n=args.n_crops)
+
+        for tokens, tokens_path in zip(all_tokens, tokens_paths):
+            if args.dryrun:
+                print(f'Dryrun: rank {global_rank} -> {tokens_path}')
+            else:
+                np.save(tokens_path, tokens)
+
+        if pbar is not None:
+            pbar.update(1)
+
+
+    total_time = time.time() - start_time
+    total_time_str = str(datetime.timedelta(seconds=int(total_time)))
+    print('Tokenization time {}'.format(total_time_str))
+
+
+def build_arg_parser():
+    """Builds this script's argparse.ArgumentParser. Unlike save_vq_tokens_video.py, there's
+    only one mode here (no crop-settings-only equivalent), so nothing here needs to vary and
+    every default is a real, always-correct one -- not a placeholder thread through a parameter."""
+    parser = argparse.ArgumentParser(prog="VQ token saver (feature maps)")
+
+    parser.add_argument(
+        "--task", type=str, required=True, choices=sorted(FEATURE_EXTRACTOR_METHODS),
+        help="Which feature-map modality to tokenize."
+    )
+    parser.add_argument(
+        "--tokenizer_id", type=str, default=None,
+        help="ID of tokenizer to load (must have a matching tokenization_scripts/configs/<id>.yaml). "
+             "If not set, derived automatically from --task. Set this only to override."
+    )
+    parser.add_argument(
+        "--ckpt_path", type=str, default=None,
+        help="Path to the tokenizer checkpoint to load. If not set, the checkpoint for --task is "
+             "downloaded automatically from the EPFL-VILAB/Video-4M-tokenizers Hub repo and cached "
+             "locally -- set this only to override with your own weights."
+    )
+    parser.add_argument(
+        "--data_root", type=str, required=True,
+        help="Path to dataset root, containing <split>/rgb/vol_XX/... (feature-map tasks read "
+             "raw rgb/ video and extract features from it directly, no dedicated raw folder of "
+             "their own -- see README_TOKENIZATION.md#directory-structure)."
+    )
+    parser.add_argument(
+        "--split", type=str, default='train',
+        help='train, val, or "" if your raw data isn\'t split into train/val yet'
+    )
+    parser.add_argument(
+        "--n_crops", type=int, default=7,
+        help="Number of crops per clip. Must match what crop_settings/ was generated with "
+             "(--save_crop_settings_only in save_vq_tokens_video.py)."
+    )
+    parser.add_argument(
+        "--input_size", type=int, default=None,
+        help="Image size. If not set, derived automatically from --task (224 for dinov2/siglip2, "
+             "256 for vjepa2). Set this only to override."
+    )
+    parser.add_argument(
+        "--user_video_duration", type=int, default=4,
+        help="How long video duration to cover (in seconds)"
+    )
+    parser.add_argument(
+        "--fps", type=int, default=4,
+        help="Frames per second to cover, by default we tokenize video with 4 frames per second"
+    )
+    parser.add_argument(
+        "--causal", action=argparse.BooleanOptionalAction, default=True,
+        help="Whether the tokenizer is causal (adds 1 extra frame to the extracted window for "
+             "the causal first frame). Use --no-causal to disable."
+    )
+    parser.add_argument(
+        "--corrupt_samples_log", type=str, default=None,
+        help="Path to log file with corrupted samples from find_corrupted_pseudolabels.py. "
+             "If provided, only corrupted samples will be re-tokenized."
+    )
+    parser.add_argument(
+        "--verbose", action='store_true', default=False,
+        help="Set to enable progress bar"
+    )
+    parser.add_argument(
+        "--dryrun", action='store_true', default=False,
+        help="Set to do a dry run that creates the tokens and prints the paths without saving them to disk."
+    )
+    parser.add_argument('--device', default='cuda', help='Device to use for tokenization')
+    parser.add_argument('--seed', default=0, type=int, help='Random seed')
+    parser.add_argument(
+        "--folder_suffix", type=str, default='tokens',
+        help="Suffix to add to the folder under which the tokens are saved "
+             "(<data_root>/<split>/<task>_<folder_suffix>/)."
+    )
+    parser.add_argument('--num_workers', default=8, type=int)
+    parser.add_argument('--batch_size_dataloader', default=24, type=int,
+                        help='Dataloader batch size (default: %(default)s)')
+    parser.add_argument('--batch_size', default=24, type=int,
+                        help='Batch size per GPU (default: %(default)s)')
+
+    # Distributed parameters
+    parser.add_argument('--world_size', default=1, type=int,
+                        help='number of distributed processes')
+    parser.add_argument('--dist_url', default='env://', help='url used to set up distributed training')
+
+    return parser
+
+
+if __name__ == '__main__':
+    parser = build_arg_parser()
+    args = parser.parse_args()
+    main(args)

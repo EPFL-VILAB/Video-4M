@@ -1,0 +1,129 @@
+model:
+  base_learning_rate: 1e-4
+  target: vidtok_v2.models.autoencoder.AutoencodingEngine
+  params:
+    monitor: val/rec_loss
+    mode: min
+    ignore_keys: []
+    feature_extractor_type: "siglip2"
+    normalize: false
+
+    encoder_config:
+      target: vidtok_v2.modules.model_3dcausal.EncoderCausal3DPadding
+      params:
+        double_z: false
+        z_channels: 5
+        in_channels: 768
+        out_ch: 768
+        ch: 176
+        ch_mult: [1, 2, 4, 4]
+        spatial_ds: []
+        spatial_us: []
+        time_downsample_factor: 4
+        num_res_blocks: 2
+        dropout: 0.0
+        use_checkpoint: true
+        init_pad_mode: replicate
+        norm_type: layernorm  # layernorm, groupnorm
+        fix_encoder: false  # if True, fix it without updating params
+        fix_decoder: false  # if True, fix it without updating params
+
+    decoder_config:
+      target: vidtok_v2.modules.model_3dcausal.DecoderCausal3DPadding
+      params: ${model.params.encoder_config.params}
+
+    regularizer_config:
+      target: vidtok_v2.modules.regularizers.FSQRegularizer
+      params:
+        levels: [7, 7, 7, 7, 7]
+        entropy_loss_weight: 0.02  # Reduced from 0.1 - too aggressive
+        entropy_loss_annealing_steps: 5000  # Longer annealing
+        entropy_loss_annealing_factor: 2  # Gentler annealing
+        commitment_loss_weight: 0.1  # Reduced from 0.25
+
+    loss_config:
+      target: vidtok_v2.modules.losses.GeneralLPIPSWithDiscriminator
+      params:
+        dims: 3
+        perceptual_weight: 0.0  # Disable LPIPS temporarily
+        disc_type: 2d
+        disc_start: 9999999999999
+        disc_weight: 0.0
+        learn_logvar: true
+        gen_loss_cross_entropy: true
+        lecam_loss_weight: 0.0
+        regularization_weights: {'aux_loss': 1.0, 'kl_loss': 0.000001}
+        disc_in_channels: 768
+        disc_num_layers: 3
+        rec_loss_type: 'ensemble_cos_l1'  # l1, cosine
+
+data:
+  target: vidtok_v2.data.datamodule.DataModuleFromConfig
+  params:
+    batch_size: 4
+    num_workers: 8
+    pin_train_memory: false
+    shuffle_val_dataloader: true
+
+    train:
+      target: vidtok_v2.data.vidtok.VidTokDataset
+      params:
+        data_dir: /path/to/kinetics600_processed/train  # DATA_DIR for training data
+        meta_path: /path/to/kinetics600_processed/train_cropped_vidtok.csv  # path to the .csv meta file of training data
+        video_params:
+          input_height: 14
+          input_width: 14
+          sample_num_frames: 17
+          sample_fps: 4
+
+    validation:
+      target: vidtok_v2.data.vidtok.VidTokDataset
+      params:
+        data_dir: /path/to/kinetics600_processed/train
+        meta_path: /path/to/kinetics600_processed/val_cropped_vidtok.csv #MINI
+        video_params:
+          input_height: 14
+          input_width: 14
+          sample_num_frames: 17
+          sample_fps: 4
+        start_index: 0
+
+lightning:
+  strategy:
+    target: lightning.pytorch.strategies.DDPStrategy
+    params:
+      find_unused_parameters: true
+
+  modelcheckpoint:
+    params:
+      save_last: true
+      save_top_k: 2
+      every_n_train_steps: 5000
+      filename: "{epoch}-{step}"  # This creates unique filenames
+
+  callbacks:
+    image_logger:
+      target: vidtok_v2.modules.vjepa_logger.FeatureVideoLogger
+      params:
+        disabled: false
+        rescale: true
+        enable_autocast: false
+        batch_frequency: 5
+        max_samples: 2
+        increase_log_steps: false
+        log_first_step: false
+        log_before_first_step: false
+        log_images_kwargs:
+          n_rows: 17
+
+  trainer:
+    precision: 32
+    devices: auto
+    num_nodes: 2
+    benchmark: true
+    num_sanity_val_steps: 2
+    val_check_interval: 2000
+    check_val_every_n_epoch: null  # default: 1
+    accumulate_grad_batches: 1
+    max_epochs: 5
+    limit_val_batches: 50

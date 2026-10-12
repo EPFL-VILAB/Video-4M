@@ -1,0 +1,51 @@
+# Mixture of alphas:
+# - all2all with input and target alphas 0.01, 0.1, 1.0, 10.0
+# - rgb2all with target alpha 0.5
+# - caption and transcription bias (each weighted half)
+
+sampling_weights: [1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5]
+
+alphas_mixture:
+  video_rgb@224:
+    input_alphas: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    target_alphas: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  tok_video_rgb@128:
+    input_alphas: [ 0.01, 0.1, 1.0, 10.0, 1000.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.0, 0.0, 0.0]
+  caption:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 5.0, 0.0, 0.0]
+    target_alphas: [0.0, 0.01, 0.0, 0.5, 0.1, 0.0, 0.1, 0.1]
+    keep: ['random', 'random', 'random', 'random', 'random', 'all', 'random', 'random']
+  transcription:
+    input_alphas: [ 0.01, 0.1, 1.0, 10.0, 0.0, 0.0, 5.0, 0.0]
+    target_alphas: [ 0.0, 0.01, 0.1, 0.5, 0.1, 0.1, 0.0, 0.1]
+    keep: [ 'random', 'random', 'random', 'random', 'random', 'random', 'all', 'random']
+  det:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.2, 0.5, 0.5, 0.5]
+    keep: ['random', 'random', 'random', 'random', 'random', 'random', 'random', 'random']
+  tok_video_normal@128:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.5, 0.5, 0.5, 0.5]
+  tok_video_depth@128:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.5, 0.5, 0.5, 0.5]
+  class_condition:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.0, 0.0, 5.0]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.5, 0.5, 0.5, 0.0]
+  tok_video_opticalflow@128:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.001, 0.01, 0.1, 5.0, 0.5, 0.5, 0.5, 0.5]
+  human_poses:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.5, 0.5, 0.5, 0.5]
+    keep: ['random', 'random', 'random', 'random', 'random', 'random', 'random', 'random']
+  tok_video_siglipv2@224:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.5, 0.5, 0.5, 0.5]
+  tok_video_dinov2@224:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.5, 0.5, 0.5, 0.5]
+  tok_video_vjepa@256:
+    input_alphas: [0.01, 0.1, 1.0, 10.0, 0.0, 0.05, 0.05, 0.05]
+    target_alphas: [0.01, 0.1, 1.0, 10.0, 0.5, 0.5, 0.5, 0.5]

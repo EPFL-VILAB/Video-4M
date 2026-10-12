@@ -1,0 +1,55 @@
+# Config for FSDP
+
+# Arch: SwiGLU No Bias
+# Modalities: Mix of rgb2all and all2all, with alphas=0.5
+# To be run on 80 GPUs for batch size = 11520 (with accum_iter=4)
+run_name: auto
+
+# Input & output
+num_input_tokens: 512
+num_target_tokens: 512
+loss_type: mod
+
+# Architecture
+model: fm_large_24e_24d_swiglu_qknorm_nobias
+patch_size: 16
+input_size: 128  # we use 128x128 for videos for now...
+total_frames_to_be_extracted: 17 # in later implementation, this should come from crop_settings...
+dtype: bfloat16
+tokenizer_path: "fourm/utils/tokenizer/trained/text_tokenizer_4m_wordpiece_30k_video_2500_sentinel_tokens.json"
+mask_special_tokens: False # true means model will also predict temporal tokens for the case of detections and transformers
+span_masking_variants_weights: [1.0, 0.0] # probabilities of using default span masking, and framewise span masking, framewise span masking should encourage both context transferring (to encoder) as well as predicitng longer sequences
+enable_geometric_masking_models: True
+# Train
+epochs: -1
+total_tokens: 1500 # in billions, scaling it up...
+opt: adamw
+blr: 0.000025 # this is base_lr = 2.5e-5, lr = base_lr * effective_batch_size / 256
+min_blr: 0.
+warmup_epochs: -1
+warmup_tokens: 10 # in billions
+batch_size: 36 # 80 GPUs x 36 x accum_iter(4) = 11520 effective BS
+accum_iter: 4
+clip_grad: 10000.0 # With FSDP, set clip grad to a high value to obtain grad norm logs without impacting training dynamics.
+skip_nan_grad: True
+
+# Data
+data_config: "cfgs/default/video-4m/data/k600mm/main/Video-4M-all_modalities_data_config.yaml"
+s3_data_endpoint: "/path/to/endpoint" # Change me
+eval_freq: 1
+fixed_eval: True
+epoch_size: 10_000_000 # Number of samples per "epoch"
+
+# Saving
+save_ckpt_freq: 1
+output_dir: 'output/auto'
+
+# Wandb
+log_wandb: False # Set to True to log to Weights & Biases
+wandb_project: '4m-video-modeling-june'
+wandb_entity: null # Change if needed
+wandb_run_name: auto
+
+# torch.compile settings
+compile: true  # Set to true to enable torch.compile
+compile_mode: default  # Options: default, reduce-overhead, max-autotune, max-autotune-no-cudagraphs

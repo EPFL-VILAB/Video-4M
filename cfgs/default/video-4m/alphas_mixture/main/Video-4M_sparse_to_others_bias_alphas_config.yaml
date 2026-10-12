@@ -1,0 +1,48 @@
+# Half of all samples from this mixture are rgb2all, half are all2all
+video_rgb@224:
+  input_alphas: [0.0, 0.0, 0.0]
+  target_alphas: [0., 0., 0.0]  # RGB is not a target
+tok_video_rgb@128:
+  input_alphas: [0.5, 0.5, 0.5]
+  target_alphas: [0.5, 0.5, 0.5]
+caption:
+  input_alphas: [0.5, 0.5, 0.5]
+  target_alphas: [0.1, 0.0, 0.0]
+  keep: ['random', 'random', 'random']
+tok_video_normal@128:
+  input_alphas: [0.5, 0.5, 0.5]
+  target_alphas: [0.5, 0.5, 0.5]
+tok_video_depth@128:
+  input_alphas: [0.5, 0.5, 0.5]
+  target_alphas: [0.5, 0.5, 0.5]
+class_condition:
+  input_alphas: [0.0, 0.5, 0.5]
+  target_alphas: [0.5, 0.0, 0.0]
+transcription:
+  input_alphas: [0.5, 0.5, 0.5]
+  target_alphas: [0.1, 0.0, 0.0]
+  keep: ['random', 'random', 'random']
+det:
+  input_alphas: [0.5, 0.5, 0.0]
+  target_alphas: [0.1, 0.1, 0.0]
+  keep: ['random', 'random', 'random']
+tok_video_opticalflow@128:
+  input_alphas: [ 0.5, 0.5, 0.5 ]
+  target_alphas: [ 0.1, 0.0, 0.1 ]
+human_poses:
+  input_alphas: [ 0.5, 0.5, 0.0 ]
+  target_alphas: [ 0.5, 0.4, 0.0 ]
+  keep: ['random', 'random', 'random']
+qwenvl_caption:
+  input_alphas: [ 0.5, 0.5, 0.0 ]
+  target_alphas: [ 0.5, 0.5, 0.0 ]
+  keep: ['random', 'random', 'random']
+tok_video_siglipv2@224:
+  input_alphas: [ 0.5, 0.5, 0.0 ]
+  target_alphas: [ 0.5, 0.5, 0.0 ]
+tok_video_dinov2@224:
+  input_alphas: [ 0.5, 0.5, 0.0 ]
+  target_alphas: [ 0.5, 0.5, 0.0 ]
+tok_video_vjepa@256:
+  input_alphas: [ 0.5, 0.5, 0.0 ]
+  target_alphas: [ 0.5, 0.5, 0.0 ]

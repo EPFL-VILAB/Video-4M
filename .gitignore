@@ -1,0 +1,27 @@
+*.swp
+**/__pycache__/**
+.dumbo.json
+.idea/*
+**/.ipynb_checkpoints/**
+output/
+wandb/
+.vscode/
+*.pth
+*.DS_Store
+tokenizer_ckpts/
+*pkl
+*.egg-info
+
+**/output*/
+**/outputs*/
+examples/*
+E4_experiment_250b/*
+
+# TokenHMR (human_poses mesh rendering) -- separate, non-commercial-research
+# licensed package, not vendored in this repo. notebooks/pipeline.py looks
+# for it as a sibling directory (../TokenHMR) by default, but also checks
+# here in case it's cloned straight into the repo instead.
+/TokenHMR/
+data/checkpoints/
+# Files written by the notebooks when run
+notebooks/notebook_outputs/
